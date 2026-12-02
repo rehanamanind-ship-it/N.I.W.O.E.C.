@@ -7,10 +7,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
-import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,9 @@ class InputError(NiwoecError):
     """Invalid or unreadable input."""
 
 
-def enforce_coverage(minimum: float, report_path: Path = Path("coverage.xml")) -> None:
+def enforce_coverage(
+    minimum: float, report_path: Path = Path("coverage.xml")
+) -> None:
     """Require a Cobertura XML report to meet the requested line coverage."""
     if not report_path.is_file():
         raise InputError(f"coverage report not found: {report_path}")
@@ -34,7 +36,9 @@ def enforce_coverage(minimum: float, report_path: Path = Path("coverage.xml")) -
     except (ET.ParseError, KeyError, TypeError, ValueError) as exc:
         raise InputError(f"invalid coverage report: {report_path}") from exc
     if covered < minimum:
-        raise InputError(f"coverage {covered:.2f}% is below required {minimum:.2f}%")
+        raise InputError(
+            f"coverage {covered:.2f}% is below required {minimum:.2f}%"
+        )
 
 
 @dataclass(frozen=True)
@@ -159,13 +163,17 @@ def _artifact_version(artifact: Path) -> str:
         if artifact.suffix == ".whl":
             with zipfile.ZipFile(artifact) as archive:
                 metadata_name = next(
-                    name for name in archive.namelist() if name.endswith("METADATA")
+                    name
+                    for name in archive.namelist()
+                    if name.endswith("METADATA")
                 )
                 metadata = archive.read(metadata_name).decode()
         elif artifact.name.endswith(".tar.gz"):
             with tarfile.open(artifact, "r:gz") as archive:
                 pyproject_name = next(
-                    name for name in archive.getnames() if name.endswith("/pyproject.toml")
+                    name
+                    for name in archive.getnames()
+                    if name.endswith("/pyproject.toml")
                 )
                 member = archive.extractfile(pyproject_name)
                 if member is None:
@@ -173,9 +181,17 @@ def _artifact_version(artifact: Path) -> str:
                 metadata = member.read().decode()
         else:
             raise InputError("upgrade requires a .whl or .tar.gz artifact")
-    except (OSError, StopIteration, UnicodeError, zipfile.BadZipFile, tarfile.TarError) as exc:
+    except (
+        OSError,
+        StopIteration,
+        UnicodeError,
+        zipfile.BadZipFile,
+        tarfile.TarError,
+    ) as exc:
         raise InputError(f"invalid upgrade artifact: {artifact}") from exc
-    match = re.search(r"^Version:\s*(\S+)$", metadata, re.MULTILINE) or re.search(
+    match = re.search(
+        r"^Version:\s*(\S+)$", metadata, re.MULTILINE
+    ) or re.search(
         r'^version\s*=\s*["\']([^"\']+)["\']$', metadata, re.MULTILINE
     )
     if match is None:
@@ -187,7 +203,15 @@ def upgrade_local(artifact: Path) -> UpgradeReport:
     """Install a local artifact without contacting package indexes."""
     version = _artifact_version(artifact)
     result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--no-index", "--upgrade", str(artifact)],
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--upgrade",
+            str(artifact),
+        ],
         capture_output=True,
         text=True,
         check=False,
@@ -211,7 +235,14 @@ def dynamic_test(
         raise InputError(f"test path not found: {tests}")
     try:
         collected = subprocess.run(
-            [sys.executable, "-m", "pytest", "--collect-only", "-q", str(tests)],
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "--collect-only",
+                "-q",
+                str(tests),
+            ],
             cwd=project,
             capture_output=True,
             text=True,
@@ -219,12 +250,18 @@ def dynamic_test(
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise InputError(f"test collection timed out after {timeout_seconds} seconds") from exc
+        raise InputError(
+            f"test collection timed out after {timeout_seconds} seconds"
+        ) from exc
     if collected.returncode != 0:
         raise InputError(f"test collection failed: {collected.stderr.strip()}")
-    test_lines = [line for line in collected.stdout.splitlines() if "::" in line]
+    test_lines = [
+        line for line in collected.stdout.splitlines() if "::" in line
+    ]
     if len(test_lines) > max_tests:
-        raise InputError(f"test count {len(test_lines)} exceeds limit {max_tests}")
+        raise InputError(
+            f"test count {len(test_lines)} exceeds limit {max_tests}"
+        )
     try:
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", str(tests)],
@@ -236,7 +273,9 @@ def dynamic_test(
         )
     except subprocess.TimeoutExpired as exc:
         return DynamicReport("timeout", 0, 0, float(timeout_seconds), str(exc))
-    summary = result.stdout.splitlines()[-1] if result.stdout.splitlines() else ""
+    summary = (
+        result.stdout.splitlines()[-1] if result.stdout.splitlines() else ""
+    )
     passed_match = re.search(r"(\d+) passed", summary)
     failed_match = re.search(r"(\d+) failed", summary)
     passed = int(passed_match.group(1)) if passed_match else 0
@@ -257,17 +296,53 @@ class _Mutation(ast.NodeTransformer):
         self.target = target
         self.index = 0
         self.changed = False
+        self.docstring_nodes: set[int] = set()
 
     def _eligible(self, node: ast.AST) -> bool:
         if self.changed:
             return False
-        eligible = isinstance(node, (ast.BinOp, ast.Compare, ast.Constant))
+        eligible = isinstance(node, (ast.BinOp, ast.Compare))
+        if isinstance(node, ast.Constant):
+            eligible = id(node) not in self.docstring_nodes and (
+                isinstance(node.value, (bool, int, float))
+                or isinstance(node.value, str)
+                and bool(node.value)
+            )
         if eligible and self.index == self.target:
             self.changed = True
             return True
         if eligible:
             self.index += 1
         return False
+
+    def _visit_scope(
+        self,
+        node: ast.Module
+        | ast.ClassDef
+        | ast.FunctionDef
+        | ast.AsyncFunctionDef,
+    ) -> ast.AST:
+        if node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                self.docstring_nodes.add(id(first.value))
+        return self.generic_visit(node)
+
+    def visit_Module(self, node: ast.Module) -> ast.AST:
+        return self._visit_scope(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+        return self._visit_scope(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        return self._visit_scope(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+        return self._visit_scope(node)
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
         if self._eligible(node):
@@ -333,12 +408,22 @@ def deep_test(
         try:
             relative_tests = tests.resolve().relative_to(project.resolve())
         except ValueError as exc:
-            raise InputError("tests must be inside the dynamic project") from exc
+            raise InputError(
+                "tests must be inside the dynamic project"
+            ) from exc
         for file in files:
             try:
                 relative_source = file.resolve().relative_to(project.resolve())
             except ValueError as exc:
-                raise InputError("source must be inside the dynamic project") from exc
+                raise InputError(
+                    "source must be inside the dynamic project"
+                ) from exc
+            try:
+                original_content = file.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as exc:
+                raise InputError(
+                    f"cannot read mutation source {file}: {exc}"
+                ) from exc
             tree = parse(file)
             for target in range(max_mutants - mutants):
                 mutation = _Mutation(target)
@@ -346,10 +431,21 @@ def deep_test(
                 if not isinstance(mutated, ast.Module) or not mutation.changed:
                     break
                 destination = temporary_project / relative_source
-                destination.write_text(ast.unparse(mutated) + "\n", encoding="utf-8")
+                destination.write_text(
+                    ast.unparse(mutated) + "\n", encoding="utf-8"
+                )
+                # Avoid bytecode from a same-size mutated source file.
+                for cache_dir in temporary_project.rglob("__pycache__"):
+                    shutil.rmtree(cache_dir)
                 try:
                     result = subprocess.run(
-                        [sys.executable, "-m", "pytest", "-q", str(relative_tests)],
+                        [
+                            sys.executable,
+                            "-m",
+                            "pytest",
+                            "-q",
+                            str(relative_tests),
+                        ],
                         cwd=temporary_project,
                         capture_output=True,
                         text=True,
@@ -364,6 +460,8 @@ def deep_test(
                         survived += 1
                     else:
                         killed += 1
+                finally:
+                    destination.write_text(original_content, encoding="utf-8")
                 if mutants >= max_mutants:
                     break
             if mutants >= max_mutants:
@@ -374,7 +472,9 @@ def deep_test(
 def stable_id(rule_id: str, language: str, node: ast.AST) -> str:
     """Create the stable twelve-character finding ID."""
     normalized = ast.dump(node, annotate_fields=True, include_attributes=False)
-    return hashlib.sha1(f"{rule_id}{language}{normalized}".encode()).hexdigest()[:12]
+    return hashlib.sha1(
+        f"{rule_id}{language}{normalized}".encode()
+    ).hexdigest()[:12]
 
 
 def parse(path: Path) -> ast.Module:
@@ -391,19 +491,27 @@ def _files(path: Path) -> list[Path]:
 
 def _is_group_decorator(decorator: ast.expr) -> bool:
     """Return whether a decorator is a qualified group registration."""
-    expression = decorator.func if isinstance(decorator, ast.Call) else decorator
+    expression = (
+        decorator.func if isinstance(decorator, ast.Call) else decorator
+    )
     return isinstance(expression, ast.Attribute) and expression.attr == "group"
 
 
 def _has_child_command(tree: ast.Module, group_name: str) -> bool:
-    """Check whether a group callback has statically registered child commands."""
+    """Check whether a group callback has statically registered
+    child commands.
+    """
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if node.name == group_name:
             continue
         for decorator in node.decorator_list:
-            expression = decorator.func if isinstance(decorator, ast.Call) else decorator
+            expression = (
+                decorator.func
+                if isinstance(decorator, ast.Call)
+                else decorator
+            )
             if (
                 isinstance(expression, ast.Attribute)
                 and isinstance(expression.value, ast.Name)
@@ -423,7 +531,9 @@ def _has_child_command(tree: ast.Module, group_name: str) -> bool:
     return False
 
 
-def _stub(node: ast.FunctionDef | ast.AsyncFunctionDef, tree: ast.Module) -> bool:
+def _stub(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, tree: ast.Module
+) -> bool:
     """Return whether a function is an unfinished non-registration callback."""
     if any(
         _is_group_decorator(decorator) for decorator in node.decorator_list
@@ -440,9 +550,14 @@ def _stub(node: ast.FunctionDef | ast.AsyncFunctionDef, tree: ast.Module) -> boo
     ]
     if not body or isinstance(body[0], ast.Pass):
         return True
-    if len(body) == 1 and isinstance(body[0], ast.Raise) and isinstance(body[0].exc, ast.Call):
+    if (
+        len(body) == 1
+        and isinstance(body[0], ast.Raise)
+        and isinstance(body[0].exc, ast.Call)
+    ):
         return (
-            isinstance(body[0].exc.func, ast.Name) and body[0].exc.func.id == "NotImplementedError"
+            isinstance(body[0].exc.func, ast.Name)
+            and body[0].exc.func.id == "NotImplementedError"
         )
     return (
         len(body) == 1
@@ -461,7 +576,9 @@ def scan(path: Path) -> ScanReport:
     for file in _files(path):
         tree = parse(file)
         for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _stub(node, tree):
+            if isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef)
+            ) and _stub(node, tree):
                 findings.append(
                     Finding(
                         stable_id("stub-function", "python", node),
@@ -473,7 +590,12 @@ def scan(path: Path) -> ScanReport:
                     )
                 )
     return ScanReport(
-        tuple(sorted(findings, key=lambda item: (item.file, item.line, item.finding_id)))
+        tuple(
+            sorted(
+                findings,
+                key=lambda item: (item.file, item.line, item.finding_id),
+            )
+        )
     )
 
 
@@ -487,14 +609,25 @@ def map_requirements(spec: Path, source: Path) -> MapReport:
     for line in lines:
         match = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*(.+)$", line)
         if match:
-            tokens = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", f"{match[1]} {match[2]}".lower()))
-            files = [(file, file.read_text(encoding="utf-8").lower()) for file in _files(source)]
+            tokens = set(
+                re.findall(
+                    r"[A-Za-z_][A-Za-z0-9_]*", f"{match[1]} {match[2]}".lower()
+                )
+            )
+            files = [
+                (file, file.read_text(encoding="utf-8").lower())
+                for file in _files(source)
+            ]
             identifier_matches = [
-                (file, content) for file, content in files if match[1].lower() in content
+                (file, content)
+                for file, content in files
+                if match[1].lower() in content
             ]
             candidates = identifier_matches or files
             for file, content in candidates:
-                if identifier_matches or any(token in content for token in tokens):
+                if identifier_matches or any(
+                    token in content for token in tokens
+                ):
                     links.append((match[1], str(file)))
     requirement_ids = tuple(
         match.group(1)
@@ -505,7 +638,9 @@ def map_requirements(spec: Path, source: Path) -> MapReport:
 
 
 def verify(spec: Path, tests: Path) -> VerifyReport:
-    """Find requirement references in test names, docs, decorators, and markers."""
+    """Find requirement references in test names, docs, decorators, and
+    markers.
+    """
     try:
         requirements = [
             line.split(":", 1)[0].strip()
@@ -522,16 +657,24 @@ def verify(spec: Path, tests: Path) -> VerifyReport:
                 if re.search(rf"#\s*{re.escape(requirement)}\b", content):
                     pinned.add(requirement)
                 if re.search(
-                    rf"(?:requirement|frs)\s*[:=(]\s*[\"']{re.escape(requirement)}", content, re.I
+                    rf"(?:requirement|frs)\s*[:=(]\s*[\"']{re.escape(requirement)}",
+                    content,
+                    re.I,
                 ):
                     pinned.add(requirement)
                 for node in ast.walk(tree):
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if isinstance(
+                        node, (ast.FunctionDef, ast.AsyncFunctionDef)
+                    ):
                         docstring = ast.get_docstring(node) or ""
-                        if requirement in node.name or requirement in docstring:
+                        if (
+                            requirement in node.name
+                            or requirement in docstring
+                        ):
                             pinned.add(requirement)
                         if any(
-                            requirement in ast.dump(decorator) for decorator in node.decorator_list
+                            requirement in ast.dump(decorator)
+                            for decorator in node.decorator_list
                         ):
                             pinned.add(requirement)
     except (OSError, UnicodeError) as exc:
@@ -548,7 +691,8 @@ def review(path: Path, config: Config) -> ReviewReport:
             if (
                 isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and node.end_lineno
-                and node.end_lineno - node.lineno + 1 > config.max_function_lines
+                and node.end_lineno - node.lineno + 1
+                > config.max_function_lines
             ):
                 findings.append(
                     Finding(
@@ -567,7 +711,8 @@ def review(path: Path, config: Config) -> ReviewReport:
                             stable_id("external-url", "python", node),
                             "external-url",
                             "low",
-                            "External URL requires an offline contract or integration test",
+                            "External URL requires an offline contract or "
+                            "integration test",
                             str(file),
                             node.lineno,
                         )
@@ -582,13 +727,19 @@ def review(path: Path, config: Config) -> ReviewReport:
                         stable_id("network-call", "python", node),
                         "network-call",
                         "low",
-                        "Network/API call detected; validate it with an offline contract or integration test",
+                        "Network/API call detected; validate it with an "
+                        "offline contract or integration test",
                         str(file),
                         node.lineno,
                     )
                 )
     return ReviewReport(
-        tuple(sorted(findings, key=lambda item: (item.file, item.line, item.finding_id)))
+        tuple(
+            sorted(
+                findings,
+                key=lambda item: (item.file, item.line, item.finding_id),
+            )
+        )
     )
 
 
@@ -603,15 +754,21 @@ def fuse(
     verified: VerifyReport,
     config: Config | None = None,
 ) -> VerdictReport:
-    """Combine reports into independent mapping, testing, and satisfaction states."""
+    """Combine reports into independent mapping, testing, and satisfaction
+    states.
+    """
     settings = config or Config()
     requirements = sorted(
-        set(mapped.requirements) | {item for item, _ in mapped.links} | set(verified.pinned)
+        set(mapped.requirements)
+        | {item for item, _ in mapped.links}
+        | set(verified.pinned)
     )
     verdicts = []
     for requirement in requirements:
         files = {file for item, file in mapped.links if item == requirement}
-        findings = tuple(item.finding_id for item in scanned.findings if item.file in files)
+        findings = tuple(
+            item.finding_id for item in scanned.findings if item.file in files
+        )
         mapped_state = bool(files)
         tested_state = requirement in verified.pinned
         guidance = (
@@ -647,14 +804,20 @@ def report_data(report: Any) -> dict[str, Any]:
     if isinstance(report, (ScanReport, ReviewReport)):
         return {"findings": [item.__dict__ for item in report.findings]}
     if isinstance(report, MapReport):
-        return {"links": [{"requirement_id": a, "file": b} for a, b in report.links]}
+        return {
+            "links": [
+                {"requirement_id": a, "file": b} for a, b in report.links
+            ]
+        }
     if isinstance(report, VerifyReport):
         return {"pinned": list(report.pinned)}
     if isinstance(report, VerdictReport):
         mapped = sum(item.mapped for item in report.verdicts)
         tested = sum(item.tested for item in report.verdicts)
         satisfied = sum(item.satisfied for item in report.verdicts)
-        unverified = sum(item.status == "unverified" for item in report.verdicts)
+        unverified = sum(
+            item.status == "unverified" for item in report.verdicts
+        )
         failed = sum(item.status == "failed" for item in report.verdicts)
         return {
             "summary": {
@@ -663,7 +826,9 @@ def report_data(report: Any) -> dict[str, Any]:
                 "satisfied": satisfied,
                 "unverified": unverified,
                 "failed": failed,
-                "findings": sum(bool(item.findings) for item in report.verdicts),
+                "findings": sum(
+                    bool(item.findings) for item in report.verdicts
+                ),
             },
             "verdicts": [item.__dict__ for item in report.verdicts],
         }
@@ -697,16 +862,22 @@ def render(report: Any, output_format: str) -> str:
                 "| --- | --- | --- | --- | --- |",
             ]
             lines.extend(
-                f"| {item.requirement_id} | {'Yes' if item.mapped else 'No'} | "
+                f"| {item.requirement_id} | "
+                f"{'Yes' if item.mapped else 'No'} | "
                 f"{'Yes' if item.tested else 'No'} | {item.status.upper()} | "
                 f"{item.status.upper()} | {len(item.findings)} |"
                 for item in report.verdicts
             )
-            guidance = [item.guidance for item in report.verdicts if item.guidance]
+            guidance = [
+                item.guidance for item in report.verdicts if item.guidance
+            ]
             if guidance:
                 lines.extend(["", *guidance])
             return "\n".join(lines) + "\n"
-        return "\n".join(f"- **{key}**: {value}" for key, value in data.items()) + "\n"
+        return (
+            "\n".join(f"- **{key}**: {value}" for key, value in data.items())
+            + "\n"
+        )
     if output_format == "sarif":
         return (
             json.dumps(
@@ -739,7 +910,8 @@ def render(report: Any, output_format: str) -> str:
         lines.extend(
             f"{item.requirement_id} | {'Yes' if item.mapped else 'No'} | "
             f"{'Yes' if item.tested else 'No'} | "
-            f"{symbols[item.status]} {item.status.upper()} | {len(item.findings)}"
+            f"{symbols[item.status]} {item.status.upper()} | "
+            f"{len(item.findings)}"
             for item in report.verdicts
         )
         guidance = [item.guidance for item in report.verdicts if item.guidance]

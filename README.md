@@ -7,9 +7,12 @@ maintainability issues that can make an implementation difficult to trust.
 
 niwoec is designed for local and air-gapped use:
 
-- It does not call an LLM or a remote inference service.
+- Existing commands do not call an LLM or a remote inference service.
+- AI review is available only through the explicit `check --ai` option and a
+  loopback-hosted OpenAI-compatible endpoint.
 - It does not download files, send telemetry, or check for updates.
-- The same source, FRS, configuration, and rule version produce stable output.
+- Deterministic checks produce stable output for the same source, FRS,
+  configuration, and rule version.
 - The default Python parser uses the standard library `ast` module.
 
 ## Installation
@@ -17,7 +20,7 @@ niwoec is designed for local and air-gapped use:
 ### Install from a wheel
 
 ```bash
-python -m pip install dist/niwoec-3.0.0-py3-none-any.whl
+python -m pip install dist/niwoec-3.1.0-py3-none-any.whl
 ```
 
 The `dist/` directory retains the released wheel for each available version:
@@ -26,6 +29,7 @@ The `dist/` directory retains the released wheel for each available version:
 - `niwoec-2.1.0-py3-none-any.whl`
 - `niwoec-2.2.0-py3-none-any.whl`
 - `niwoec-3.0.0-py3-none-any.whl`
+- `niwoec-3.1.0-py3-none-any.whl`
 
 Install a specific version by replacing the filename in the command above.
 
@@ -35,7 +39,7 @@ niwoec never contacts GitHub or package indexes at runtime. To upgrade from an
 artifact downloaded manually from the official repository, run:
 
 ```bash
-niwoec upgrade dist/niwoec-3.0.0-py3-none-any.whl
+niwoec upgrade dist/niwoec-3.1.0-py3-none-any.whl
 ```
 
 The command accepts only a local `.whl` or `.tar.gz`, validates its embedded
@@ -79,6 +83,42 @@ does not contact the network on niwoec's behalf, but the executed project code
 may perform its own side effects. niwoec asks for two separate confirmations
 before execution. Use it only with trusted local code.
 
+## Optional AI-assisted review
+
+AI review is opt-in and uses a local OpenAI-compatible chat-completions
+service. Start the local model service first, then set the model name and run:
+
+```bash
+NIWOEC_AI_MODEL=qwen2.5-coder:7b \
+  niwoec check requirements.frs src/ --tests tests/ --ai
+```
+
+By default, niwoec connects to `http://127.0.0.1:11434/v1`. Override the
+loopback endpoint with `--ai-endpoint` or `NIWOEC_AI_ENDPOINT`; optionally set
+`NIWOEC_AI_API_KEY` if the local service requires authentication. Remote
+endpoints are rejected, redirects are disabled, and environment-configured
+HTTP proxies are bypassed. The AI request includes the FRS and selected Python
+source and test files (up to 500,000 bytes); common generated/vendor folders
+are excluded.
+
+The AI provides advisory code findings, test suggestions, and generated pytest
+code. AI results do not change niwoec's deterministic verdict or prove
+correctness. To save generated tests to a new file without running them:
+
+```bash
+NIWOEC_AI_MODEL=qwen2.5-coder:7b \
+  niwoec check requirements.frs src/ --tests tests/ --ai \
+  --ai-tests-output tests/test_ai_generated.py
+```
+
+Review generated code before use. niwoec never executes it automatically.
+After reviewing it, you can run the test suite separately with `--dynamic`;
+that mode requires two confirmations. For enterprise deployments, select and
+pin an approved self-hosted model, control access to its local service, and
+apply your organization's retention and review policies. AI output is
+probabilistic and is not a compliance attestation or a guarantee that every bug
+has been found.
+
 For stronger bounded evidence about whether tests are meaningful, use mutation
 analysis:
 
@@ -89,8 +129,10 @@ niwoec check requirements.frs src/ --tests tests/ --deep
 Deep mode first runs the baseline tests, then mutates up to 50 common arithmetic,
 comparison, and literal expressions in temporary copies of the project. A
 mutant is **killed** when tests fail, and **survived** when tests still pass.
-Surviving mutants identify behavior that the tests did not detect. This is
-evidence, not a proof of correctness or exhaustive input coverage.
+Docstrings and values that cannot be changed meaningfully are excluded, and
+mutations run independently so a previous mutant cannot contaminate the next
+result. Surviving mutants identify behavior that the tests did not detect.
+This is evidence, not a proof of correctness or exhaustive input coverage.
 
 Inspect one layer at a time:
 

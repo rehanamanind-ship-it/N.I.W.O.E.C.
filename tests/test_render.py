@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from niwoec.core import scan, render
+from niwoec.core import render, scan
 
 
 def test_json_output_is_stable(tmp_path: Path) -> None:

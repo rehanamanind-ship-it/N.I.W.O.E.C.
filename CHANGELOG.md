@@ -2,6 +2,32 @@
 
 All notable changes are documented here.
 
+## [3.1.0] - 2026-12-02
+
+Version 3.1.0 adds optional local AI assistance without changing the default
+offline, deterministic checks.
+
+### AI-assisted review
+
+- Added opt-in `check --ai` using a loopback-only OpenAI-compatible endpoint.
+- Added advisory findings, test suggestions, and generated pytest source.
+- Added `--ai-tests-output` to save generated tests to a new file for review.
+- AI output never changes deterministic verdicts and generated tests are never
+  run automatically.
+- Bounded AI input to 500,000 bytes and provider responses to 1,000,000 bytes.
+- Disabled redirects and environment proxies for AI requests.
+
+### Validation and limitations
+
+- Validated the release with 56 tests, strict typing, lint, formatting, the
+  coverage threshold, and package build/install.
+- Validated the included example through static checks, bounded pytest
+  execution, and mutation analysis.
+- Improved mutation analysis to ignore docstrings and non-mutable constants,
+  restore each source between mutants, and clear stale bytecode before reruns.
+- Mutation survivors indicate gaps in the selected tests; neither AI review nor
+  mutation analysis proves correctness or exhaustive input coverage.
+
 ## [3.0.0] - 2026-10-26
 
 Version 3.0.0 is a major analysis and reporting release. It moves niwoec from
